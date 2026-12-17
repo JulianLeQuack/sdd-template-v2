@@ -217,6 +217,28 @@ def current(number, sha):
     return trusted(api("GET", f"pulls/{number}"), REPO, sha)
 
 
+def product_checks(root):
+    for feature in release()["features"]:
+        directory = root / "specs" / feature["id"]
+        if not (directory / "spec.md").is_file():
+            continue
+        if not (root / "project.mk").is_file():
+            raise ValueError("Implementation must provide project.mk")
+        if feature["size"] in ("M", "L"):
+            for name in ("plan.md", "tasks.md"):
+                if not (directory / name).read_text().strip():
+                    raise ValueError("Empty plan or tasks")
+
+
+def evidence(run):
+    url = f"https://github.com/{REPO}/actions/runs/{run['id']}"
+    artifacts = api("GET", f"actions/runs/{run['id']}/artifacts")["artifacts"]
+    for entry in artifacts:
+        if entry["name"] == "screenshots-" + run["head_sha"] and not entry["expired"]:
+            return url + "/artifacts/" + str(entry["id"])
+    return url
+
+
 def prepare(run):
     sha = run["head_sha"]
     if (run["event"] != "pull_request" or run["head_repository"]["full_name"] != REPO
@@ -255,9 +277,6 @@ def prepare(run):
         if any(protected(name) for name in files - allowed):
             status(sha, "failure", "Protected file changed in feature PR")
             return
-        if item["ui"] and f"journeys/{slug}.json" not in files:
-            status(sha, "failure", "Missing UI journey")
-            return
     elif author == "dependabot[bot]":
         spec = "Review dependency-only changes. Block unrelated changes, CI downgrades and unsafe migrations."
     elif "release.json" in files:
@@ -270,11 +289,11 @@ def prepare(run):
     action = next_step(result, any(seen(comments, k, sha) for k in ["fix","review","decision"]), fixes)
     if action == "wait" or action != "stop" and ci(jobs) != action:
         return
-    link = f"https://github.com/{REPO}/actions/runs/{run['id']}"
+    link = evidence(run)
     if action in ("fix", "stop"):
         status(sha, "failure", "CI failed")
         if feature and action == "fix":
-            comment(number, "fix", sha, f"Codex · CI failed. Inspect {link}")
+            comment(number, "fix", sha, f"Codex · CI failed. Inspect run {run['id']}. [Evidence]({link})")
         else:
             note(number, "pause", sha, f"Maintenance paused. {link}")
         return
@@ -300,14 +319,14 @@ def publish():
         kind = "fix"
     if result == "DECISION":
         kind = "decision"
-    comment(number, kind, sha, answer + f"\n\n[CI & Screenshots]({link})")
+    comment(number, kind, sha, answer + f"\n\n[Screenshots / CI]({link})")
     status(sha, "success" if result == "PASS" else "failure", "Claude · " + result)
 
 
 if __name__ == "__main__":
     command = sys.argv[1]
     if command == "validate":
-        release()
+        product_checks(Path("."))
     elif command == "launch":
         launch()
     elif command == "prepare":

@@ -78,7 +78,7 @@ class Delivery(unittest.TestCase):
                               for i,c in enumerate(f.CHECKS)]}
         content = {"content":f.base64.b64encode(self.spec.encode()).decode()}
         with patch.object(f,"pages",side_effect=[[self.pr],files,[]]), patch.object(
-                f,"api",side_effect=[self.pr,content,jobs,"diff",self.pr,{}]):
+                f,"api",side_effect=[self.pr,content,jobs,{"artifacts":[]},"diff",self.pr,{}]):
             f.prepare(self.run)
             self.assertIn("books", (f.TEMP/"request.txt").read_text())
 
@@ -97,3 +97,20 @@ class Delivery(unittest.TestCase):
         with patch.object(f,"api") as api:
             f.maintain(self.pr)
             api.assert_called_with("PUT","pulls/8/update-branch",{"expected_head_sha":self.sha})
+
+    def test_artifact_reference(self):
+        with patch.object(f,"api",return_value={"artifacts":[
+                {"id":22,"name":"screenshots-"+self.sha,"expired":False},
+                {"id":23,"name":"screenshots-not-current","expired":False}]}):
+            self.assertIn("/runs/45/artifacts/22", f.evidence(self.run))
+
+    def test_product_checks(self):
+        with tempfile.TemporaryDirectory() as root:
+            with patch.object(f,"release",return_value=self.plan):
+                folder=Path(root)/"specs"/"books"
+                folder.mkdir(parents=True)
+                (folder/"spec.md").write_text(self.spec)
+                with self.assertRaises(ValueError):
+                    f.product_checks(Path(root))
+                (Path(root)/"project.mk").write_text("setup:\ncheck:\nserve:")
+                f.product_checks(Path(root))
