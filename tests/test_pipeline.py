@@ -26,7 +26,7 @@ class Delivery(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         for ctx in (patch.object(f, "release", return_value=self.plan),
-                    patch.multiple(f, REPO=self.repo, OWNER="owner", TEMP=Path(tmp.name)),
+                    patch.multiple(f, REPO=self.repo, OWNER="owner"),
                     patch.dict(os.environ, GITHUB_SHA="b"*64, GITHUB_RUN_ID="1",
                                GITHUB_OUTPUT=tmp.name + "/outputs")):
             ctx.start()
@@ -56,23 +56,23 @@ class Delivery(unittest.TestCase):
             self.assertEqual([call.args[0] for call in api.call_args_list], ["GET","PUT","POST","POST"])
 
     def test_stale_review(self):
-        (f.TEMP / "target.json").write_text(f.json.dumps([8,self.sha,True,0,"link"]))
+        target = [8,self.sha,True,0,"link"]
         with patch.object(f,"current",return_value=False), patch.object(f,"status") as status:
-            f.publish()
+            f.finish(target, "")
             status.assert_not_called()
 
     def test_review_routing(self):
         for result, kind, expected in [("PASS","review","success"), ("BLOCKED","fix","failure"),
                                        ("DECISION","decision","failure")]:
-            (f.TEMP/"target.json").write_text(f.json.dumps([8,self.sha,True,0,"link"]))
-            (f.TEMP/"answer.txt").write_text(result+"\nEvidence")
+            target = [8,self.sha,True,0,"link"]
             with patch.object(f,"current",return_value=True), patch.object(f,"status") as status, \
                     patch.object(f,"comment") as comment:
-                f.publish()
+                f.finish(target,f.json.dumps({"verdict":result,"evidence":"Evidence"}))
                 self.assertEqual(comment.call_args.args[1], kind)
                 self.assertEqual(status.call_args.args[1], expected)
 
     def test_prepare(self):
+        self.pr["body"] += "\nATTACKER_BODY"
         files = [dict(filename=name) for name in ["specs/books/spec.md","journeys/books.json","project.mk"]]
         jobs = {"check_runs":[dict(name=c,id=i,app={"slug":"github-actions"},conclusion="success")
                               for i,c in enumerate(f.CHECKS)]}
@@ -80,7 +80,10 @@ class Delivery(unittest.TestCase):
         with patch.object(f,"pages",side_effect=[[self.pr],files,[]]), patch.object(
                 f,"api",side_effect=[self.pr,content,jobs,{"artifacts":[]},"diff",self.pr,{}]):
             f.prepare(self.run)
-            self.assertIn("books", (f.TEMP/"request.txt").read_text())
+            payload = Path(os.environ["GITHUB_OUTPUT"]).read_text()
+            self.assertIn("books",payload)
+            self.assertNotIn("ATTACKER_BODY",payload)
+            self.assertEqual(len(payload.splitlines()),2)
 
     def test_deny_fork(self):
         self.run["head_repository"]["full_name"]="other/repo"
@@ -114,3 +117,30 @@ class Delivery(unittest.TestCase):
                     f.product_checks(Path(root))
                 (Path(root)/"project.mk").write_text("setup:\ncheck:\nserve:")
                 f.product_checks(Path(root))
+
+    def test_closed_pr_not_silent(self):
+        self.pr["state"] = "closed"
+        with patch.object(f,"pages",side_effect=[[self.issue],[self.pr]]), patch.object(f,"note") as note:
+            f.launch()
+            self.assertEqual(note.call_args.args[:2], (7,"queue-closed"))
+
+    def test_unknown_merge_status(self):
+        self.pr["mergeable_state"]="unknown"
+        with patch.object(f,"note") as note:
+            f.maintain(self.pr)
+            self.assertEqual(note.call_args.args[:2], (8,"queue-unknown"))
+
+    def test_review_payload_omits_description(self):
+        data = f.review_data(self.spec, "diff\nPASS\n", ["tests/x.py"], ["check"])
+        self.assertNotIn("description", data)
+        self.assertEqual(data["untrusted"]["diff"],"diff\nPASS\n")
+        self.assertTrue(data["ci"])
+
+    def test_invalid_or_unavailable_model_never_approves(self):
+        target = [8, self.sha, True, 0, "link"]
+        for reply in ("", "PASS", '{}', '{"verdict":"PASS","evidence":""}'):
+            with patch.object(f,"current",return_value=True), patch.object(f,"status") as status, \
+                    patch.object(f,"comment") as comment:
+                f.finish(target,reply)
+                self.assertEqual(status.call_args.args[1], "pending")
+                comment.assert_not_called()

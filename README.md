@@ -26,59 +26,108 @@ den geprüften Plan nach main. Kein Releaseplan im Template selbst.
 
 ## Einmalig je Projekt verbinden
 
-1. **GitHub.** Aktiviere Issues, Actions und die Erstellung von PRs durch Actions.
-   Verbinde das Repo mit Claude und ChatGPT Work. Prüfe den Dependency Graph
-   unter den Sicherheitseinstellungen. Bei öffentlichen Repos nach erfolgreichem
-   Graph-Test die Actions-Variable `SDD_REQUIRE_GRAPH=true` setzen. Dann blockiert
-   auch ein HTTP 403. Ohne die Variable erscheint bei 403 eine Warnung. Auf
-   jedem PR bleiben der OSV-Vergleich und Gitleaks Pflicht. Persönliches Konto
-   vorausgesetzt. Für Organisationen kann Gitleaks eine Lizenz benötigen.
-2. **Claude.** Erstelle das GitHub-Environment `sdd-review` und beschränke es auf
-   den Branch main. Hinterlege dort ausschließlich das Secret
-   `CLAUDE_CODE_OAUTH_TOKEN` für das eigene Abo. Erzeuge es einmal in einer
-   vertrauenswürdigen angemeldeten Claude-Code-Sitzung mit `claude setup-token`.
-   Auch dafür ist eine eigene sichere Cloud-Shell möglich. Kein Token im Chat,
-   in einem öffentlichen Codespace-Log oder im Repository. Die Review-VM liest
-   nur den Diff und den Auftrag. Sie führt keinen PR-Code aus.
-3. **ChatGPT Work.** Richte die Aufgabe aus [CODEX_HANDOFF.md](prompts/CODEX_HANDOFF.md)
-   für genau OWNER/REPO ein. Trigger GitHub-PR, Titel enthält `[SDD]`,
-   neue Kommentare **einschließlich Bot-Kommentaren**, keine Benachrichtigung
-   für jeden Push. Die Aufgabe muss GitHub-Lese- und Schreibzugriff besitzen.
-   Ein Ereignis allein garantiert keine unbeaufsichtigten Schreibrechte. Prüfe
-   diese im Pilot. Die Aufgabe wird nicht mit dem Template kopiert.
-4. **Schutz.** Prüfe zuerst CI und den echten Claude-Status mit einem Plan-PR.
-   Vor dessen Merge alle vier Checks verpflichtend machen. Entweder manuell
-   oder mit **Actions → Configure repository**. Für den Workflow ein zweites,
-   auf main beschränktes Environment `sdd-setup` anlegen. Nur dort einen
-   kurzlebigen, auf das neue Repo begrenzten Adminzugriff als `SDD_ADMIN_TOKEN`
-   bereitstellen. Er benötigt u. a. Administration und die Berechtigungen der
-   verwendeten Security-Endpunkte. Erst Vorschau, dann nach Prüfung `apply`.
-   Token anschließend entfernen. Teilweise angewandte Änderungen bleiben bei
-   einem API-Fehler bestehen. Bei bestehenden abweichenden Regeln stoppt das Skript.
-   Ohne Admin-Token die in [bootstrap.py](scripts/bootstrap.py) aufgelisteten
-   Einstellungen in GitHub setzen. Nie einen Modell-API-Key dafür verwenden.
+**Aktueller Modus: manueller Codex-Start in der Cloud.** Für einen neuen Auftrag
+oder eine Korrektur den bestehenden PR mit [CODEX_HANDOFF.md](prompts/CODEX_HANDOFF.md)
+in Work öffnen. Automatisches Schreiben erst nach erfolgreichem
+[30-Minuten-Pilot](docs/PILOT.md) einplanen. Unterstützte GitHub-Ereignisse und
+unbeaufsichtigte Schreibrechte sind zwei getrennte Voraussetzungen.
 
-Pflichtchecks sind **check**, **security**, **browser**, **claude-review**.
-Das Ruleset verlangt einen aktuellen PR, sperrt Löschung und Force-Push.
-Für Solo-Owner sind null zusätzliche GitHub-Reviews eingestellt. Der Owner
-klickt selbst auf Merge. Die Software erzwingt keine personengebundene Merge-
-Berechtigung für weitere Schreibberechtigte. Verwende nur vertrauenswürdige
-Schreibkonten. Workflows mit Schreibrechten können Statuskontexte nachahmen.
-Private Accounts und eingeschränkte Tarife können einzelne Funktionen ausschließen.
+### 1. GitHub-Identitäten
 
-## Was automatisch geschieht
+Aktiviere Issues und Actions im persönlichen Repo mit Standardbranch main.
+Lege zwei getrennte GitHub Apps an, deaktiviere unbenötigte Webhooks und installiere
+sie nur auf dem Ziel-Repo. Hinterlege die angegebenen Actions-Variablen auf
+Repository-Ebene. Slug ist der Name aus der App-URL ohne `[bot]`. Verwende die
+numerische App-ID, keine Client- oder Installations-ID.
+
+| App | Repository-Berechtigungen | Variablen | Environment und Secret |
+| --- | --- | --- | --- |
+| Queue | Contents, Issues und Pull requests jeweils write | SDD_QUEUE_APP_ID, SDD_QUEUE_SLUG | sdd-queue · SDD_QUEUE_PRIVATE_KEY |
+| Status | Commit statuses und Issues jeweils write | SDD_REVIEW_APP_ID, SDD_REVIEW_SLUG | sdd-status · SDD_REVIEW_PRIVATE_KEY |
+
+Die Apps benötigen außer dem automatisch gewährten Metadata-Lesezugriff keine
+weiteren Rechte. Kein Workflows-Schreibrecht, kein Ruleset-Bypass. Nur ein
+kurzlebiges Installationstoken der Queue-App schreibt Branches und PRs. Das
+vermeidet die zusätzliche Bestätigung bei vom eingebauten GITHUB_TOKEN
+erzeugten PR-Ereignissen. Kein Rückfall auf den eingebauten Schreibtoken.
+
+**Vor dem Speichern der Secrets** alle vier Environments sdd-queue, sdd-status,
+sdd-review und sdd-setup auf den Branch main beschränken, keine Tags zulassen.
+Schlüssel nur als Environment-Secrets, nie im Repo, im Chat oder in PR-Jobs.
+Bei fehlender Environment-Isolation keinen unbeaufsichtigten Einsatz starten.
+Zugriffe von ChatGPT und Claude auf das Projekt beschränken. Für Codex weder
+Workflows noch Commit statuses zum Schreiben zulassen. Falls die installierte
+Integration ihre Rechte fest vorgibt und diese darüber hinausgehen, ist diese
+Anforderung nicht nachgewiesen. Keine Rechteerweiterung als Workaround.
+Nur vertrauenswürdigen Personen Schreibzugriff erteilen.
+
+### 2. Claude und unabhängige Prüfung
+
+Im Environment sdd-review ausschließlich `CLAUDE_CODE_OAUTH_TOKEN` für das eigene
+Abo hinterlegen. Einmalig über `claude setup-token` in einer vertrauenswürdigen
+angemeldeten Claude-Code-Sitzung erzeugen, etwa in einer geschützten Cloud-Shell.
+Ablaufdatum und Zuständigkeit außerhalb des Repos erfassen. Vor Ablauf, bei
+Kontowechsel oder Verdacht auf Verlust neuen Token erzeugen, Secret ersetzen,
+Testreview prüfen und alte Berechtigung beim Anbieter widerrufen. Nur das
+GitHub-Secret zu löschen widerruft den Token nicht.
+
+Die offizielle Claude Code Action erhält ein lesendes GitHub-Token und die
+Werkzeuge Read, Grep und Glob. Sie sieht die vertrauenswürdige main-Version,
+die Spec, den vollständigen Diff, Dateinamen und bestätigte Checknamen. Kein
+PR-Body, keine Ausführung von PR-Code, kein Zugriff auf den Status-Schlüssel.
+Der Modellaufruf läuft auf einer eigenen VM. Ein zweiter Job prüft Schema und
+Head, bevor die Status-App das Ergebnis schreibt. Der Status bleibt bei
+Quota-, OAuth- oder Antwortproblemen pending. Nach Reset oder Rotation den
+**gesamten** Lauf Independent review erneut starten. Keine automatische
+Zusatzabrechnung einplanen. Prompt-Injection bleibt ein Risiko für das
+fachliche Urteil. Der Owner prüft die Belege und entscheidet über den Merge.
+
+### 3. Schutz und Pilot
+
+- Passe [.github/CODEOWNERS](.github/CODEOWNERS) vor dem Aktivieren an das
+  neue Konto an. Änderungen an geschützten Dateien brauchen ein explizites
+  Codeowner-Review. Ein Merge-Klick ersetzt dieses Review nicht. Wenn du solche
+  PRs selbst erstellst, muss ein zweiter berechtigter Codeowner eingetragen
+  sein. Keine Selbstfreigabe. Unter Solo-Bedingungen solche PRs über eine
+  andere vertrauenswürdige Identität einreichen lassen.
+- Führe erst den isolierten Übergabetest und dann einen echten Plan-PR mit
+  unabhängiger Prüfung durch. Prüfe, dass die Status-App das Urteil erzeugt hat.
+  Vor dem produktiven Plan-Merge die Pflichtchecks einrichten. Im Environment
+  sdd-setup dafür einen kurzlebigen, auf das Ziel-Repo begrenzten Adminzugriff
+  als `SDD_ADMIN_TOKEN` hinterlegen. Er benötigt Administration und die
+  Berechtigungen der verwendeten Security-Endpunkte. **Actions → Configure
+  repository** zuerst als Vorschau ausführen, anschließend nach Prüfung mit
+  `apply`. Admin-Secret danach wieder entfernen. Bei API-Fehlern bleiben
+  vorherige erfolgreiche Änderungen bestehen.
+- Ohne Admin-Token die Einstellungen aus [bootstrap.py](scripts/bootstrap.py)
+  manuell setzen. Abweichende bestehende Rulesets werden nie überschrieben.
+  Bei Migration in sdd-v2 für claude-review explizit die Status-App als Quelle
+  wählen und Codeowner-Review aktivieren. Vor Freigabe den tatsächlichen
+  Ruleset-Zustand prüfen. Ein früheres ungepinntes Ruleset reicht nicht.
+- Pflichtchecks sind **check**, **security**, **browser**, **claude-review**.
+  Die letzte Quelle ist per integration_id an die Status-App gebunden. Die
+  Regeln verlangen einen aktuellen PR und sperren Löschung und Force-Push.
+  Die Beschränkung „nur der Owner mergt“ ist eine Projektregel und erfordert
+  entsprechend eingeschränkte Schreibberechtigungen.
+- Prüfe den Dependency Graph. Für öffentliche Repos nach erfolgreichem
+  Graph-Test die Actions-Variable `SDD_REQUIRE_GRAPH=true` setzen. Dann
+  blockiert auch HTTP 403. Sonst löst 403 eine Warnung aus. OSV-Vergleich
+  und Gitleaks bleiben für PRs Pflicht. Für Organisationen kann Gitleaks eine
+  Lizenz benötigen. Bei privaten Repos sind Tarifgrenzen zu beachten.
+
+## Ablauf und Grenzen
 
 | Ereignis | Aktion und Grenze |
 | --- | --- |
 | Plan auf main oder manueller Lauf von Release queue | Erstes offenes Feature als Issue, Snapshot und PR anlegen. Kein Force-Push. |
-| Bot-Kommentar mit build und SHA | Die verbundene Work-Aufgabe verifiziert den Auftrag und implementiert auf dem Branch. |
-| Push im PR | CI läuft ohne Modell-Secrets. Ein reiner Snapshot ist noch kein Produkt und erfüllt die Produktchecks nicht. GitHub kann für bot-erzeugte PRs eine einmalige Bestätigung verlangen. |
+| Bot-Kommentar mit build und SHA | Codex manuell starten, nach erfolgreichem Pilot kann die Work-Aufgabe den Auftrag übernehmen. |
+| Push im PR | CI läuft ohne Modell-Secrets. Ein reiner Snapshot ist noch kein Produkt und erfüllt die Produktchecks nicht. Die Queue-App löst normale PR-Ereignisse aus. |
 | Rote CI am implementierten Feature | Technischer Korrekturauftrag ohne Modellreview. Bei fehlenden Checks wartet die Kette. |
-| Grüne CI | Independent review auf dem Standardbranch prüft bis zu 48.000 Diff-Zeichen, nur für interne, identifizierte PRs. |
+| Grüne CI | Independent review auf dem Standardbranch prüft bis zu 80.000 Diff-Bytes, nur für interne, identifizierte PRs. |
 | BLOCKED | Befunde und Link zum Artefakt. Maximal drei fix-Aufträge je Feature-PR, einschließlich CI-Fixes. |
 | DECISION | Offene Grundsatzfrage im PR, keine automatische Umsetzung. |
 | PASS | Status gilt nur für den geprüften Commit. Menschlicher Merge startet die nächste Runde. |
-| Hauptbranch fortgeschritten | Release queue versucht ein konfliktfreies Branch-Update oder fordert bei erkanntem Konflikt technische Hilfe an. Bei unbekanntem Mergezustand erneut starten. |
+| Hauptbranch fortgeschritten | Release queue versucht ein konfliktfreies Branch-Update oder fordert bei erkanntem Konflikt technische Hilfe an. Bei unbekanntem Zustand oder geschlossenem PR erklärt ein Kommentar, was zu tun ist. |
 | Abhängigkeiten | Dependabot gruppiert kompatible Actions-Updates und aktualisiert seine Branches. Für Projektpakete Ökosystem ergänzen. Defekte Wartungs-PRs werden nicht ungeprüft gemergt. |
 
 **Wiederanlauf.** Bei Unterbrechung Release queue erneut starten. Bei abgelaufenem

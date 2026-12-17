@@ -1,3 +1,4 @@
+import os
 import json
 import tempfile
 import unittest
@@ -55,12 +56,13 @@ class Contracts(unittest.TestCase):
                 f.verdict(bad)
 
     def test_replay(self):
-        comments = [{"user":{"login":"github-actions[bot]"}, "body":f.marker("fix","abc")}]
+        comments = [{"user":{"login":f.REVIEWER}, "body":f.marker("fix","abc")}]
         self.assertTrue(f.seen(comments, "fix", "abc"))
         self.assertFalse(f.seen(comments, "fix", "def"))
         comments[0]["user"]["login"]="outsider"
         self.assertFalse(f.seen(comments, "fix", "abc"))
 
+    @patch.dict(os.environ, SDD_REVIEW_APP_ID="76543")
     def test_bootstrap(self):
         rules = b.rules()
         self.assertEqual(rules["conditions"]["ref_name"]["include"], ["~DEFAULT_BRANCH"])
@@ -81,9 +83,10 @@ class Contracts(unittest.TestCase):
             self.assertGreater(len(Path(path).read_text()), 250)
         workflow = Path(".github/workflows/ci.yml").read_text()
         self.assertNotIn("secrets.", workflow)
-        for line in workflow.splitlines():
-            if "uses:" in line:
-                self.assertRegex(line, r"@[a-f0-9]{40}\b")
+        for path in Path(".github/workflows").glob("*.yml"):
+            for line in path.read_text().splitlines():
+                if line.strip().startswith(("uses:", "- uses:")):
+                    self.assertRegex(line, r"@[a-f0-9]{40}\b")
 
     def test_cloud_only(self):
         w = Path(".github/workflows/ci.yml").read_text()
@@ -108,3 +111,56 @@ class Contracts(unittest.TestCase):
         self.assertFalse(f.trusted(pr, "a/b", "ac"))
         self.assertFalse(f.trusted(pr, "x/b", "ab"))
         self.assertFalse(f.trusted(dict(pr, state="closed"), "a/b", "ab"))
+
+    def test_pinned_source(self):
+        for bad in ("", "0", "abc", "-1"):
+            with patch.dict(os.environ, SDD_REVIEW_APP_ID=bad), self.assertRaises(ValueError):
+                b.rules()
+        with patch.dict(os.environ, SDD_REVIEW_APP_ID="76543"):
+            rules = b.rules()["rules"]
+            checks = rules[1]["parameters"]["required_status_checks"]
+            self.assertIn({"context":"claude-review","integration_id":76543}, checks)
+            self.assertTrue(rules[0]["parameters"]["require_code_owner_review"])
+
+    def test_separate_apps(self):
+        queue = Path(".github/workflows/control.yml").read_text()
+        review = Path(".github/workflows/review.yml").read_text()
+        for content in [queue,review]:
+            self.assertIn("actions/create-github-app-token@", content)
+            self.assertNotIn("statuses: write\n  ",content.replace("permission-statuses: write",""))
+            self.assertNotIn("permission-workflows:",content)
+        self.assertNotIn("SDD_REVIEW_PRIVATE_KEY",queue)
+        self.assertNotIn("SDD_QUEUE_PRIVATE_KEY",review)
+        self.assertIn("anthropics/claude-code-action@",review)
+        self.assertNotIn("npm install",review)
+        for pattern in ["/.github/", "/scripts/", "/prompts/"]:
+            self.assertIn(pattern, Path(".github/CODEOWNERS").read_text())
+
+    def test_no_forged_marker(self):
+        comment = dict(user=dict(login="github-actions[bot]"),body=f.marker("fix","abc"))
+        self.assertFalse(f.seen([comment],"fix","abc"))
+        comment["user"]["login"]=f.BOT
+        self.assertFalse(f.seen([comment],"fix","abc"))
+        self.assertTrue(f.seen([dict(comment,body=f.marker("build","abc"))],"build","abc"))
+
+    def test_pilot_spec(self):
+        plan = json.loads(Path("examples/pilot.json").read_text())
+        f.validate(plan)
+        self.assertEqual(len(plan["features"]), 1)
+        self.assertEqual(plan["features"][0]["id"], "handoff-probe")
+
+    def test_no_setup_writes_on_identity_collision(self):
+        with patch.dict(os.environ, SDD_REVIEW_APP_ID="200", SDD_QUEUE_APP_ID="200"), \
+                patch.object(b,"api",side_effect=[{"permissions":{"admin":True}},[]]) as api:
+            with self.assertRaises(ValueError):
+                b.setup("me/project",True)
+            self.assertTrue(all(call.args[0]=="GET" for call in api.call_args_list))
+
+    def test_signing_token_scope(self):
+        with patch.dict(os.environ, GH_TOKEN="read",SDD_WRITE_TOKEN="signer"), \
+                patch.object(f.subprocess,"check_output",return_value="{}") as call:
+            f.api("GET","pulls/1")
+            self.assertNotIn("SDD_WRITE_TOKEN",call.call_args.kwargs["env"])
+            self.assertEqual(call.call_args.kwargs["env"]["GH_TOKEN"],"read")
+            f.api("POST","statuses/abc",{"state":"pending"})
+            self.assertEqual(call.call_args.kwargs["env"]["GH_TOKEN"],"signer")

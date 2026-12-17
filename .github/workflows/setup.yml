@@ -21,4 +21,6 @@ jobs:
       - run: python3 -m scripts.bootstrap
         env:
           APPLY: ${{ inputs.apply }}
+          SDD_QUEUE_APP_ID: ${{ vars.SDD_QUEUE_APP_ID }}
+          SDD_REVIEW_APP_ID: ${{ vars.SDD_REVIEW_APP_ID }}
           GH_TOKEN: ${{ secrets.SDD_ADMIN_TOKEN }}

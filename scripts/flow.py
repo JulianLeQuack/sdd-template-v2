@@ -9,10 +9,10 @@ import sys
 from pathlib import Path
 
 CHECKS = ("check", "browser", "security")
-BOT = "github-actions[bot]"
+BOT = os.getenv("SDD_QUEUE_SLUG", "unset-queue") + "[bot]"
+REVIEWER = os.getenv("SDD_REVIEW_SLUG", "unset-review") + "[bot]"
 REPO = os.getenv("GITHUB_REPOSITORY", "")
 OWNER = REPO.partition("/")[0]
-TEMP = Path(os.getenv("RUNNER_TEMP", "/tmp"))
 MAX_FIXES = 3
 
 
@@ -62,7 +62,12 @@ def api(method, path, data=None, raw=False):
         args += ["-H", "Accept: application/vnd.github.diff"]
     if data is not None:
         args += ["--input", "-"]
-    out = subprocess.check_output(args, text=True, input=json.dumps(data) if data is not None else None)
+    env = os.environ.copy()
+    signer = env.pop("SDD_WRITE_TOKEN", None)
+    if method != "GET" and signer:
+        env["GH_TOKEN"] = signer
+    out = subprocess.check_output(args, text=True, env=env,
+                                  input=json.dumps(data) if data is not None else None)
     return out if raw else json.loads(out or "{}")
 
 
@@ -110,7 +115,8 @@ def marker(kind, sha):
 
 
 def seen(comments, kind, sha):
-    return any(c["user"]["login"] == BOT and c["body"].startswith(marker(kind, sha))
+    author = BOT if kind in {"build","conflict"} or kind.startswith("queue-") else REVIEWER
+    return any(c["user"]["login"] == author and c["body"].startswith(marker(kind, sha))
                for c in comments)
 
 
@@ -153,6 +159,8 @@ def maintain(pr):
         return
     if pr.get("mergeable_state") == "behind":
         api("PUT", f"pulls/{number}/update-branch", {"expected_head_sha":sha})
+    elif pr.get("mergeable_state") == "unknown":
+        note(number, "queue-unknown", sha, "Queue blockiert. GitHub berechnet den Merge-Status. Release queue erneut starten.")
     elif pr.get("mergeable_state") == "dirty":
         note(number, "conflict", sha, "Codex · reconcile non-functional conflicts with main.")
 
@@ -179,12 +187,18 @@ def launch():
         if prs:
             if len(prs) == 1 and prs[0]["merged_at"] and prs[0]["user"]["login"] == BOT:
                 continue
+            if len(prs) == 1 and prs[0]["state"] == "closed":
+                note(n, "queue-closed", prs[0]["head"]["sha"],
+                     "Queue blockiert. PR ohne Merge geschlossen. Denselben PR wieder öffnen.")
+                return
             if (len(prs) == 1 and prs[0]["state"] == "open" and prs[0]["user"]["login"] == BOT
                     and marker("digest", digest(text)) in prs[0]["body"]):
                 pr = api("GET", f"pulls/{prs[0]['number']}")
                 maintain(pr)
-                if pr.get("changed_files", 1) == 1:
+                if pr.get("changed_files", 1) == 1 and pr.get("mergeable_state") not in ("dirty","behind"):
                     note(prs[0]["number"], "build", prs[0]["head"]["sha"], "Codex · implement")
+            else:
+                note(n, "queue-mismatch", digest(text), "Queue blockiert. PR-Zuordnung oder Snapshot stimmt nicht.")
             return
         if issue["state"] != "open" or issue["body"] != body:
             raise RuntimeError("Issue changed or closed. Reconcile plan first.")
@@ -280,9 +294,9 @@ def prepare(run):
     elif author == "dependabot[bot]":
         spec = "Review dependency-only changes. Block unrelated changes, CI downgrades and unsafe migrations."
     elif "release.json" in files:
-        spec = "Check that release.json follows the product brief in the PR and has testable, bounded slices."
+        spec = "Check release.json for consistent, testable, bounded slices and explicit decisions."
     comments = list(pages(f"issues/{number}/comments"))
-    fixes = sum(c["user"]["login"] == BOT and c["body"].startswith("<!-- sdd-v2 fix ")
+    fixes = sum(c["user"]["login"] == REVIEWER and c["body"].startswith("<!-- sdd-v2 fix ")
                 for c in comments)
     jobs = api("GET", f"commits/{sha}/check-runs?per_page=100")["check_runs"]
     result = run["conclusion"]
@@ -298,22 +312,48 @@ def prepare(run):
             note(number, "pause", sha, f"Maintenance paused. {link}")
         return
     diff = api("GET", f"pulls/{number}", raw=True)
-    if not diff or len(diff) > 48000 or not current(number, sha):
-        raise RuntimeError("Stale, empty or oversized diff")
-    status(sha, "pending", "Independent review")
-    (TEMP / "target.json").write_text(json.dumps([number, sha, feature, fixes, link]))
-    (TEMP / "request.txt").write_text(Path("prompts/REVIEW.md").read_text() + "\n" +
-        json.dumps(dict(scope=spec, description=pr["body"], diff=diff), ensure_ascii=False))
-    with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-        print("review=true", file=out)
-
-
-def publish():
-    number, sha, feature, fixes, link = json.loads((TEMP / "target.json").read_text())
     if not current(number, sha):
         return
-    answer = (TEMP / "answer.txt").read_text().strip()
-    result = verdict(answer)
+    if not diff or len(diff.encode()) > 80000:
+        status(sha, "failure", "Complete diff unavailable or too large")
+        note(number, "pause", sha, "Review blockiert. Änderung in kleinere PRs unter 80 kB aufteilen.")
+        return
+    status(sha, "pending", "Independent review")
+    target = [number, sha, feature, fixes, link]
+    request = review_data(spec, diff, sorted(files), list(CHECKS))
+    # A single JSON line escapes newlines in filenames and diff, including output commands.
+    prompt = json.dumps(request, ensure_ascii=False)
+    if len(prompt.encode()) > 110000:
+        status(sha, "failure", "Review context too large")
+        note(number, "pause", sha, "Review-Kontext zu groß. Bitte Feature aufteilen.")
+        return
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+        print("target=" + json.dumps(target), file=out)
+        print("request=" + prompt, file=out)
+
+
+def review_data(spec, diff, files, checks):
+    return {"instructions": Path("prompts/REVIEW.md").read_text(),
+            "policy": Path(".specify/memory/constitution.md").read_text(),
+            "project": Path("CLAUDE.md").read_text()[:3000],
+            "scope": spec, "ci": checks, "untrusted": {"files": files, "diff": diff}}
+
+
+def finish(target, reply):
+    number, sha, feature, fixes, link = target
+    if not current(number, sha):
+        return
+    try:
+        data = json.loads(reply)
+        if (not isinstance(data, dict) or set(data) != {"verdict", "evidence"}
+                or not isinstance(data["evidence"], str) or not data["evidence"].strip()
+                or data["verdict"] not in ("PASS", "BLOCKED", "DECISION")):
+            raise ValueError("Invalid response")
+        answer = data["verdict"] + "\n" + data["evidence"].strip()
+        result = verdict(answer)
+    except ValueError:
+        status(sha, "pending", "Claude unavailable or invalid response. Check usage and authentication, then rerun review.")
+        return
     kind = "review"
     if result == "BLOCKED" and feature and fixes < MAX_FIXES:
         kind = "fix"
@@ -325,6 +365,13 @@ def publish():
 
 if __name__ == "__main__":
     command = sys.argv[1]
+    if command in {"launch", "prepare", "publish"}:
+        queue, reviewer = os.environ["SDD_QUEUE_SLUG"], os.environ["SDD_REVIEW_SLUG"]
+        if (not queue or not reviewer or queue == reviewer or "github-actions" in (queue, reviewer)
+                or os.environ["SDD_ACTIVE_SLUG"] != (queue if command == "launch" else reviewer)):
+            sys.exit("Verify the two dedicated GitHub Apps and configured slugs")
+        if command != "launch" and not os.getenv("SDD_WRITE_TOKEN"):
+            sys.exit("Missing dedicated reviewer token")
     if command == "validate":
         product_checks(Path("."))
     elif command == "launch":
@@ -332,6 +379,6 @@ if __name__ == "__main__":
     elif command == "prepare":
         prepare(json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["workflow_run"])
     elif command == "publish":
-        publish()
+        finish(json.loads(os.environ["SDD_TARGET"]), os.getenv("SDD_RESULT", ""))
     else:
         sys.exit("Unknown command")

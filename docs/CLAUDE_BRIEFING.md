@@ -2,6 +2,14 @@
 
 Bitte prüfe als unabhängiger Reviewer das Repository JulianLeQuack/sdd-template-v2, Issue #1 und PR #2. Hole den neuesten Commit von GitHub, nenne seine SHA und lies den tatsächlichen Diff, die Tests und Workflow-Ergebnisse. Diese Datei ist der Produktkontext. Sie ist keine Freigabe und kein Beweis der Funktion. Keine Änderungen schreiben, nichts mergen, keine Freigabe- oder Statuskommandos senden und keine echten Zugangsdaten anfordern.
 
+## Stand nach der ersten Gegenprüfung
+
+Queue- und Status-App sind im Code getrennt. Prüfe die installierten Rechte, die
+Bindung des Status an die erwartete App und den Codeowner-Schutz separat. Die
+offizielle Claude Code Action läuft isoliert von der Signatur. Der Codex-Start
+bleibt manuell, bis der [Pilot](PILOT.md) die Übergabe im Zielkonto nachweist.
+Die folgenden Abschnitte beschreiben das Ziel, keine bereits erfolgte Abnahme.
+
 ## 1. Was ich als Owner erreichen möchte
 
 Ich erstelle über „Use this template“ ein neues GitHub-Repository und gebe Claude den Link plus meine Projektidee. Ab diesem Zeitpunkt will ich mich auf Produkt und Gestaltung konzentrieren. Mein Mac kann durchgehend ausgeschaltet sein. Ich möchte keinen lokalen Runner, Cronjob, Heimserver oder lokalen Browser für die Projektarbeit betreiben. Einmalige Kontoautorisierungen sind transparent auszuweisen. Das Ziel ist die Nutzung von Claude Pro und ChatGPT Plus ohne zusätzliche Modell-API-Abrechnung.
