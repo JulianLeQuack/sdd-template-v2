@@ -1,0 +1,11 @@
+# Before setup, replace the owner when copying to a different account.
+# Add another eligible code owner if the listed owner authors protected PRs.
+/.github/ @JulianLeQuack
+/scripts/ @JulianLeQuack
+/prompts/ @JulianLeQuack
+/.specify/ @JulianLeQuack
+/AGENTS.md @JulianLeQuack
+/CLAUDE.md @JulianLeQuack
+/Makefile @JulianLeQuack
+/tests/test_flow.py @JulianLeQuack
+/tests/test_pipeline.py @JulianLeQuack

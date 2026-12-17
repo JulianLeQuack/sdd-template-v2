@@ -1,0 +1,94 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make setup && make check
+      - run: python3 -m scripts.flow validate
+  osv:
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable-pr.yml@32d3cd482bdadfb38b186c0ad1b031902d55d932 # v2.7.1
+    with:
+      upload-sarif: false
+  security:
+    needs: osv
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Require independent OSV comparison for every PR
+        if: github.event_name == 'pull_request'
+        run: test "${{ needs.osv.result }}" = success
+      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: Check GitHub dependency graph availability
+        if: github.event_name == 'pull_request' && !github.event.repository.private
+        id: graph
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          REQUIRE_GRAPH: ${{ vars.SDD_REQUIRE_GRAPH }}
+        run: |
+          code=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/dependency-graph/compare/$BASE...$HEAD")
+          if [ "$code" = 200 ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          elif [ "$code" = 403 ] && [ "$REQUIRE_GRAPH" != true ]; then
+            echo "::warning::Dependency Graph denied access. OSV remains mandatory. Enable Dependency Graph and SDD_REQUIRE_GRAPH."
+          else
+            echo "::error::Dependency graph HTTP $code"; exit 1
+          fi
+      - if: steps.graph.outputs.enabled == 'true'
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5
+        with:
+          fail-on-severity: moderate
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install browser driver outside the checkout
+        working-directory: ${{ runner.temp }}
+        run: npm install --ignore-scripts --no-fund --no-audit playwright-core@1.58.2
+      - name: Run desktop and mobile journeys on hosted VM
+        run: |
+          make setup
+          node scripts/browser.mjs
+      - name: Publish screenshots even when a step fails
+        if: always()
+        id: evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: screenshots-${{ github.event.pull_request.head.sha || github.sha }}
+          path: screenshots/
+          if-no-files-found: error
+          retention-days: 7
+      - if: always()
+        env:
+          EVIDENCE: ${{ steps.evidence.outputs.artifact-url }}
+        run: echo "[Screenshots for desktop and mobile]($EVIDENCE)" >> "$GITHUB_STEP_SUMMARY"

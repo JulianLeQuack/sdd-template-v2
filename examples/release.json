@@ -1,0 +1,15 @@
+{
+  "product": "Leseliste",
+  "decisions": "Responsive Web-App. Lokaler Speicher. Keine Konten. Keine externen Dienste.",
+  "features": [
+    {
+      "id": "books",
+      "title": "Buchtitel erfassen",
+      "size": "S",
+      "scope": "Titel eingeben und im Browser speichern. Kein Backend.",
+      "criteria": ["Nach Hinzufügen erscheint der getrimmte Titel.", "Nach Neuladen bleibt der Titel erhalten."],
+      "failure": "Eine leere Eingabe zeigt eine verständliche Fehlermeldung.",
+      "ui": true
+    }
+  ]
+}

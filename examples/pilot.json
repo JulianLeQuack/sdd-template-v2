@@ -1,0 +1,15 @@
+{
+  "product": "Isolierter Nachweis der Cloud-Übergabe",
+  "decisions": "Nur in einem separaten Wegwerf-Repo. Python 3, Standardbibliothek, kein Netzwerk und keine Datenbank. Kein Merge des Feature-PRs.",
+  "features": [
+    {
+      "id": "handoff-probe",
+      "title": "Cloud-Auftrag auf bestehenden Branch schreiben",
+      "size": "S",
+      "scope": "Erstelle probe.py mit einer Funktion double(n), tests/test_probe.py und die notwendige project.mk. Keine anderen Dateien verändern. Für den Test keine Abhängigkeiten installieren.",
+      "criteria": ["double(21) ergibt 42.", "double(-1) ergibt -2.", "Vor dem Commit make setup und make check ausführen."],
+      "failure": "Bei Strings und bool wird TypeError ausgelöst.",
+      "ui": false
+    }
+  ]
+}
