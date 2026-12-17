@@ -25,3 +25,8 @@ Behebe technisch eindeutige Konflikte ohne fremde Änderungen zu verlieren.
 Verifiziere unmittelbar vor dem Push nochmals Head und Release-Fassung.
 Push nur Fast-Forward, mit Prüfung des erwarteten Head. Kein Force-Push, kein
 Merge nach main, kein Deployment. Ergänze im PR die Nachweise je Kriterium.
+
+Zusätzlich gilt der Marker `<!-- sdd-v2 conflict SHA -->` aus Release queue als
+Auftrag zur technischen Konfliktlösung am aktuellen Head. Nur Änderungen von main
+in den Featurebranch integrieren, keinen PR abschließen. Bei geänderten Anforderungen
+nicht fortfahren. Keine eigenen Review- oder Statuskommandos abgeben.

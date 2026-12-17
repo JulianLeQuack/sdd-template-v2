@@ -146,6 +146,17 @@ def release():
     return {"features": []}
 
 
+def maintain(pr):
+    sha = pr["head"]["sha"]
+    number = pr["number"]
+    if not trusted(pr, REPO, sha) or pr["user"]["login"] != BOT:
+        return
+    if pr.get("mergeable_state") == "behind":
+        api("PUT", f"pulls/{number}/update-branch", {"expected_head_sha":sha})
+    elif pr.get("mergeable_state") == "dirty":
+        note(number, "conflict", sha, "Codex · reconcile non-functional conflicts with main.")
+
+
 def launch():
     plan = release()
     if not plan["features"]:
@@ -169,8 +180,11 @@ def launch():
             if len(prs) == 1 and prs[0]["merged_at"] and prs[0]["user"]["login"] == BOT:
                 continue
             if (len(prs) == 1 and prs[0]["state"] == "open" and prs[0]["user"]["login"] == BOT
-                    and prs[0]["head"]["sha"] == os.environ["GITHUB_SHA"]):
-                note(prs[0]["number"], "build", prs[0]["head"]["sha"], "Codex · implement")
+                    and marker("digest", digest(text)) in prs[0]["body"]):
+                pr = api("GET", f"pulls/{prs[0]['number']}")
+                maintain(pr)
+                if pr.get("changed_files", 1) == 1:
+                    note(prs[0]["number"], "build", prs[0]["head"]["sha"], "Codex · implement")
             return
         if issue["state"] != "open" or issue["body"] != body:
             raise RuntimeError("Issue changed or closed. Reconcile plan first.")
@@ -178,15 +192,24 @@ def launch():
         ref = next((r for r in refs if r["ref"] == f"refs/heads/{branch}"), None)
         if not ref:
             api("POST", "git/refs", {"ref": f"refs/heads/{branch}", "sha": os.environ["GITHUB_SHA"]})
-        elif ref["object"]["sha"] != os.environ["GITHUB_SHA"]:
-            raise RuntimeError("Existing branch diverged. No overwrite.")
         path = f"specs/{slug}/spec.md"
-        data = api("PUT", f"contents/{path}", {"branch": branch, "message": f"Snapshot #{n}",
-                   "content": base64.b64encode((text + "\n").encode()).decode()})
+        if ref and ref["object"]["sha"] != os.environ["GITHUB_SHA"]:
+            # Resume a run interrupted between posting the snapshot and opening the PR.
+            head = ref["object"]["sha"]
+            child = api("GET", f"commits/{head}")
+            content = api("GET", f"contents/{path}?ref={head}")
+            if ([p["sha"] for p in child["parents"]] != [os.environ["GITHUB_SHA"]]
+                    or [f["filename"] for f in child["files"]] != [path]
+                    or base64.b64decode(content["content"]).decode().strip() != text):
+                raise RuntimeError("Existing branch diverged. No overwrite.")
+        else:
+            data = api("PUT", f"contents/{path}", {"branch": branch, "message": f"Snapshot #{n}",
+                       "content": base64.b64encode((text + "\n").encode()).decode()})
+            head = data["commit"]["sha"]
         pr = api("POST", "pulls", {"title": title, "head": branch, "base": "main",
                  "body": f"Closes #{n}\n\nSpec: [{slug}](https://github.com/{REPO}/blob/"
                          + os.environ["GITHUB_SHA"] + "/release.json)\n\n" + marker("digest", digest(text))})
-        comment(pr["number"], "build", data["commit"]["sha"], "Codex · implement")
+        comment(pr["number"], "build", head, "Codex · implement")
         return
 
 
