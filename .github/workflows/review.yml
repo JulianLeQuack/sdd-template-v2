@@ -1,0 +1,47 @@
+name: Independent review
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+permissions:
+  contents: read
+  checks: read
+  actions: read
+  issues: write
+  pull-requests: read
+  statuses: write
+concurrency:
+  group: review-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+jobs:
+  review:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - id: prepare
+        run: python3 -m scripts.flow prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - if: steps.prepare.outputs.review == 'true'
+        working-directory: ${{ runner.temp }}
+        run: |
+          npm install --ignore-scripts --no-audit --no-fund @anthropic-ai/claude-code@2.1.351
+          node node_modules/@anthropic-ai/claude-code/install.cjs
+      - if: steps.prepare.outputs.review == 'true'
+        working-directory: ${{ runner.temp }}
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+        run: |
+          test -n "$CLAUDE_CODE_OAUTH_TOKEN" || { echo "::error::Missing Claude subscription token"; exit 1; }
+          node_modules/.bin/claude -p --model sonnet --tools "" --strict-mcp-config --no-session-persistence --max-turns 1 < request.txt > answer.txt
+      - if: steps.prepare.outputs.review == 'true'
+        run: python3 -m scripts.flow publish
+        env:
+          GH_TOKEN: ${{ github.token }}

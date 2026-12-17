@@ -1,0 +1,9 @@
+[
+  {"click":"Eintragen"},
+  {"expect":"Bitte einen Titel eingeben."},
+  {"fill":"Buchtitel","value":"Die Verwandlung"},
+  {"click":"Eintragen"},
+  {"expect":"Die Verwandlung"},
+  {"reload":true},
+  {"expect":"Die Verwandlung"}
+]

@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="de">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Leseliste · SDD-Demo</title>
+<style>
+*{box-sizing:border-box} body{margin:0;background:#f6f3eb;color:#183630;font:16px system-ui}
+main{width:min(92%,660px);margin:10vh auto}small{letter-spacing:.14em;text-transform:uppercase;font-weight:650;font-size:12px}
+h1{font:normal clamp(48px,10vw,76px) Georgia;margin:32px 0 12px;letter-spacing:-.05em}
+form{margin:42px 0 24px} label{display:block;font-weight:600;margin-bottom:10px}
+section{display:flex;flex-wrap:wrap;gap:8px}input,button{padding:15px 20px;font:inherit;border:1px solid #769389;border-radius:8px}
+input{flex:1;min-width:170px}button{background:#19594d;color:white;cursor:pointer}
+output{color:#a03928;display:block;margin:10px 0}article{padding:20px;border-left:5px solid #cb7139;background:white;margin:10px 0;font:24px Georgia;overflow-wrap:anywhere}
+</style>
+<main><small>SDD v2 · Browserdemo</small><h1>Meine Leseliste</h1>
+<p>Merke dir Bücher für später.</p>
+<form><label for="title">Buchtitel</label><section><input id="title" placeholder="Ein Buch hinzufügen"><button>Eintragen</button></section>
+<output></output></form><div></div></main>
+<script>
+const input=document.querySelector("input"), list=document.querySelector("div");
+function show(book){const row=document.createElement("article");row.textContent=book;list.append(row)}
+const books=JSON.parse(localStorage.books||"[]"); books.forEach(show);
+document.querySelector("form").onsubmit=e=>{
+ e.preventDefault();const title=input.value.trim();
+ document.querySelector("output").textContent=title?"":"Bitte einen Titel eingeben.";
+ if(title){books.push(title);localStorage.books=JSON.stringify(books);show(title);input.value=""}
+}
+</script>
+</html>
